@@ -144,34 +144,79 @@
     "product_id": "gid://shopify/Product/15107467706413",
     "variant_id": null,
     "path": "images/Nora_Lighting/NHAPIC-3R05L32725DC-G-02.jpg",
-    "at": "2026-12-06T14:27:43Z"
+    "at": "2026-12-06T14:27:43Z",
+    "position": 2
   },
   "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L32725DP": {
     "file_id": "gid://shopify/MediaImage/46996217987117",
     "product_id": "gid://shopify/Product/15107467739181",
     "variant_id": null,
     "path": "images/Nora_Lighting/NHAPIC-3R05L32725DP-G-02.jpg",
-    "at": "2026-12-06T14:27:46Z"
+    "at": "2026-12-06T14:27:46Z",
+    "position": 2
   },
   "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L32740DC": {
     "file_id": "gid://shopify/MediaImage/46996218019885",
     "product_id": "gid://shopify/Product/15107467771949",
     "variant_id": null,
     "path": "images/Nora_Lighting/NHAPIC-3R05L32740DC-G-02.jpg",
-    "at": "2026-12-06T14:27:49Z"
+    "at": "2026-12-06T14:27:49Z",
+    "position": 2
   },
   "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L32740DP": {
     "file_id": "gid://shopify/MediaImage/46996218052653",
     "product_id": "gid://shopify/Product/15107467804717",
     "variant_id": null,
     "path": "images/Nora_Lighting/NHAPIC-3R05L32740DP-G-02.jpg",
-    "at": "2026-12-06T14:27:52Z"
+    "at": "2026-12-06T14:27:52Z",
+    "position": 2
   },
   "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L32755DC": {
     "file_id": "gid://shopify/MediaImage/46996218085421",
     "product_id": "gid://shopify/Product/15107467837485",
     "variant_id": null,
     "path": "images/Nora_Lighting/NHAPIC-3R05L32755DC-G-02.jpg",
-    "at": "2026-12-06T14:27:55Z"
+    "at": "2026-12-06T14:27:55Z",
+    "position": 2
+  },
+  "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L32755DP": {
+    "file_id": "gid://shopify/MediaImage/46996838547501",
+    "product_id": "gid://shopify/Product/15107467870253",
+    "variant_id": null,
+    "path": "images/Nora_Lighting/NHAPIC-3R05L32755DP-G-02.jpg",
+    "at": "2026-12-06T14:59:32Z",
+    "position": 2
+  },
+  "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L33025DC": {
+    "file_id": "gid://shopify/MediaImage/46996839202861",
+    "product_id": "gid://shopify/Product/15107467903021",
+    "variant_id": null,
+    "path": "images/Nora_Lighting/NHAPIC-3R05L33025DC-G-02.jpg",
+    "at": "2026-12-06T14:59:36Z",
+    "position": 2
+  },
+  "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L33025DP": {
+    "file_id": "gid://shopify/MediaImage/46996840120365",
+    "product_id": "gid://shopify/Product/15107467935789",
+    "variant_id": null,
+    "path": "images/Nora_Lighting/NHAPIC-3R05L33025DP-G-02.jpg",
+    "at": "2026-12-06T14:59:40Z",
+    "position": 2
+  },
+  "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L33040DC": {
+    "file_id": "gid://shopify/MediaImage/46996840742957",
+    "product_id": "gid://shopify/Product/15107467968557",
+    "variant_id": null,
+    "path": "images/Nora_Lighting/NHAPIC-3R05L33040DC-G-02.jpg",
+    "at": "2026-12-06T14:59:43Z",
+    "position": 2
+  },
+  "c2f1362596a42a13cae00eb72611a41e403589c2effea12f6de2df206ed3b38a:NHAPIC-3R05L33040DP": {
+    "file_id": "gid://shopify/MediaImage/46996841300013",
+    "product_id": "gid://shopify/Product/15107468001325",
+    "variant_id": null,
+    "path": "images/Nora_Lighting/NHAPIC-3R05L33040DP-G-02.jpg",
+    "at": "2026-12-06T14:59:47Z",
+    "position": 2
   }
 }
