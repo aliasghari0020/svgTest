@@ -29,7 +29,9 @@ Variant image or gallery image (default --kind auto; the -V / -G in the name is 
           several pictures for one variant   -> the -V one, else the lowest -G number, is the variant
                                                 image; the others go to the gallery
     --kind filename restores the old behaviour (-V = variant image, -G = gallery only).
-    G numbers set the order new pictures are added to a product (they are added after existing ones).
+    -G-NN puts the picture at position NN of the product gallery (G-01 = first picture). A picture
+    that ends up as a variant image keeps the position from its -G name; a -V file is added at the end.
+    Pictures uploaded by an older version of this script are moved to their position on the next run.
 
 Replaced pictures (--remove-replaced):
     When a variant gets a new image, its previous image is taken off the product (unless another
@@ -313,6 +315,21 @@ class Shopify:
         data = self.gql(q, {"files": [{"id": file_id, "referencesToAdd": [product_id]}]})["fileUpdate"]
         if data["userErrors"]:
             raise RuntimeError(f"fileUpdate: {data['userErrors']}")
+
+    def move_media(self, product_id: str, media_id: str, position: int) -> int:
+        """Move a picture to gallery position `position` (1 = first). Returns the position used."""
+        q = """query($id: ID!) { product(id: $id) { mediaCount { count } } }"""
+        count = ((self.gql(q, {"id": product_id}).get("product") or {}).get("mediaCount") or {}).get("count") or 1
+        pos = max(1, min(position, count))
+        q = """
+        mutation($id: ID!, $moves: [MoveInput!]!) {
+          productReorderMedia(id: $id, moves: $moves) { job { id } mediaUserErrors { field message } }
+        }"""
+        data = self.gql(q, {"id": product_id, "moves": [{"id": media_id, "newPosition": str(pos - 1)}]})
+        errs = data["productReorderMedia"]["mediaUserErrors"]
+        if errs:
+            raise RuntimeError(f"productReorderMedia: {errs}")
+        return pos
 
     def detach_from_product(self, file_id: str, product_id: str) -> None:
         """Take a picture off a product. The file itself stays in Content > Files."""
@@ -618,14 +635,24 @@ def main() -> int:
         if v.get("product_id") and v.get("file_id"):
             shared.setdefault((k.split(":", 1)[0], v["product_id"]), v["file_id"])
     # new pictures of a product in G order (-V first); a picture already on the product is reused
-    images.sort(key=lambda i: (f"{i.sha}:{norm(i.sku)}" in state, i.product_id or "", i.kind != "V",
-                               i.position, i.path.as_posix()))
+    images.sort(key=lambda i: (f"{i.sha}:{norm(i.sku)}" in state, i.product_id or "",
+                               i.position or 999, i.path.as_posix()))
     new_done, stop_reason = 0, ""
 
     for img in images:
         key = f"{img.sha}:{norm(img.sku)}"
         if key in state:
             img.status, img.file_id, img.note = "already_uploaded", state[key]["file_id"], "in state file"
+            st = state[key]
+            # uploaded by an older version that only appended to the gallery: move it to its -G position once
+            if args.apply and img.position and not st.get("position") and st.get("product_id") and st.get("file_id"):
+                try:
+                    st["position"] = shop.move_media(st["product_id"], st["file_id"], img.position)
+                    img.note = f"moved to gallery position {st['position']}"
+                    print(f"  > {img.path.name}: moved to gallery position {st['position']}")
+                    state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+                except Exception as e:
+                    img.note = f"could not move to position {img.position}: {e}"[:300]
             continue
         if stop_reason:
             img.status, img.note = "not_started", stop_reason
@@ -679,6 +706,11 @@ def main() -> int:
                 shop.wait_ready(img.file_id)
                 shop.attach_to_product(img.file_id, img.product_id)
                 ours.add(img.file_id)
+                if img.position:
+                    try:
+                        img.extra["position"] = shop.move_media(img.product_id, img.file_id, img.position)
+                    except Exception as e:
+                        img.note = (img.note + "; " if img.note else "") + f"could not move to position {img.position}: {e}"[:300]
                 shared[(img.sha, img.product_id)] = img.file_id
                 if img.kind == "V":
                     replace_variant_media(img)
@@ -686,6 +718,7 @@ def main() -> int:
             state[key] = {"file_id": img.file_id, "product_id": img.product_id,
                           "variant_id": img.variant_id if img.kind == "V" else None,
                           "path": img.path.as_posix(), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                          **({"position": img.extra["position"]} if img.extra.get("position") else {}),
                           **({"removed": [m for m, _ in img.removed]} if img.removed else {})}
             state_path.parent.mkdir(parents=True, exist_ok=True)
             state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False))   # save after each image

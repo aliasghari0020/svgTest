@@ -106,6 +106,11 @@ class H(BaseHTTPRequestHandler):
             files[v["id"]] += 1
             st = "READY" if files[v["id"]] >= 2 else "PROCESSING"
             return self._send({"data": {"node": {"fileStatus": st, "fileErrors": []}}})
+        if "mediaCount" in q:
+            return self._send({"data": {"product": {"mediaCount": {"count": 4}}}, "extensions": ext})
+        if "productReorderMedia" in q:
+            CALLS.append(f"move:{v['moves'][0]['id']}->{v['moves'][0]['newPosition']}")
+            return self._send({"data": {"productReorderMedia": {"job": {"id": "j"}, "mediaUserErrors": []}}})
         if "fileUpdate" in q:
             f0 = v["files"][0]
             if f0.get("referencesToRemove"):
