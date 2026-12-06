@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Lumera — sync product images from a git folder to Shopify.
+Sync product images from a git folder to Shopify.
 
 File naming:
-    <SKU>-V.jpg      -> variant image        <SKU>-G-01.jpg   -> product gallery image
+    <SKU>-V.jpg   <SKU>-G-01.jpg   <SKU>-G-02.jpg ...
     Folders are optional: images/<SKU>-V.jpg and images/<Category>/<...>/<Brand>/<SKU>-V.jpg both work.
 
 SKU in the filename:
@@ -19,8 +19,35 @@ Brand:
     If the folder that contains the image is named like a vendor of the store (ELCO_Lighting ->
     "ELCO Lighting"), the vendor must match too. Any other folder name is ignored.
 
+Variant image or gallery image (default --kind auto; the -V / -G in the name is only a hint):
+    Every image is added to the product gallery. The script decides from the store itself whether it
+    also becomes the image of the variant (shown when the customer picks that colour/size):
+      - product with one variant           -> as the filename says (no visible difference on the site)
+      - product with several variants:
+          picture used for only this variant -> variant image (even if the file is named -G-..)
+          same picture on several variants   -> gallery only (a general picture: drawing, scene, ...)
+          several pictures for one variant   -> the -V one, else the lowest -G number, is the variant
+                                                image; the others go to the gallery
+    --kind filename restores the old behaviour (-V = variant image, -G = gallery only).
+    G numbers set the order new pictures are added to a product (they are added after existing ones).
+
+Replaced pictures (--remove-replaced):
+    When a variant gets a new image, its previous image is taken off the product (unless another
+    variant still uses it or this script uploaded it). It is only detached: the file stays in
+    Shopify admin > Content > Files, so it can be put back. The report lists every removed picture.
+
+Links for checking (reports/site_links.csv and .html, and the GitHub run summary):
+    one row per product that got pictures, with the shop link (opens the variant), the admin link,
+    what was added and what was removed. Shop base URL: SHOPIFY_STOREFRONT_URL, default the
+    myshopify domain (it redirects to the real domain).
+
+Same picture for several SKUs:
+    Colour/size variants often share one photo. A file with the same content for the same product is
+    uploaded once; the other variants reuse that Shopify file (no duplicate images on the product).
+
 Default is a DRY RUN: nothing is written to Shopify, only a report is produced.
-Pass --apply to actually upload.
+Pass --apply to actually upload. --limit N uploads at most N new images per run, and
+--max-minutes stops cleanly before the CI time limit so the state file can be committed.
 
 Env:
     SHOPIFY_STORE          e.g. lumera-electric.myshopify.com
@@ -31,6 +58,7 @@ Env:
       SHOPIFY_ADMIN_TOKEN                         shpat_ token of an old admin-created custom app
     App scopes: read_products, write_products, read_files, write_files
     SHOPIFY_API_VERSION    optional, default 2026-10
+    SHOPIFY_STOREFRONT_URL optional, e.g. https://lumeraelectric.com (for the links report)
 """
 from __future__ import annotations
 
@@ -40,9 +68,11 @@ import hashlib
 import json
 import mimetypes
 import os
+import html
 import re
 import sys
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -80,7 +110,7 @@ class ImageFile:
     path: Path
     sku: str
     brand: str
-    kind: str              # "V" or "G"
+    kind: str              # "V" or "G"; with --kind auto this is the decided kind, see decide_kinds()
     position: int          # gallery position, 0 for V
     sha: str
     folder: str = ""          # name of the folder that holds the image (may be a brand)
@@ -92,6 +122,9 @@ class ImageFile:
     product_handle: str | None = None
     variant_id: str | None = None
     variant_title: str | None = None
+    named_kind: str = ""      # kind as written in the filename
+    kind_reason: str = ""
+    removed: list = field(default_factory=list)   # [(media_id, url)] taken off the product
     status: str = "pending"
     note: str = ""
     file_id: str | None = None
@@ -172,7 +205,7 @@ class Shopify:
           node {
             id sku title
             product { id title handle vendor status }
-            media { edges { node { id } } }
+            media { edges { node { id preview { image { url } } } } }
           }
         }
       }
@@ -201,7 +234,7 @@ class Shopify:
                 raise RuntimeError("bulk operation timed out")
             time.sleep(delay)
             delay = min(delay * 2, 10)
-        variants, has_media = {}, set()
+        variants, media = {}, defaultdict(list)
         if op.get("url"):
             r = requests.get(op["url"], timeout=600)
             r.raise_for_status()
@@ -210,11 +243,13 @@ class Shopify:
                     continue
                 obj = json.loads(line)
                 if "__parentId" in obj:          # a media line belonging to a variant
-                    has_media.add(obj["__parentId"])
+                    url = (((obj.get("preview") or {}).get("image")) or {}).get("url") or ""
+                    media[obj["__parentId"]].append({"id": obj["id"], "url": url})
                 elif "sku" in obj:
                     variants[obj["id"]] = obj
         for vid, v in variants.items():
-            v["has_media"] = vid in has_media
+            v["media"] = media.get(vid, [])
+            v["has_media"] = bool(v["media"])
         print(f"downloaded {len(variants)} variants from Shopify ({op.get('objectCount')} objects)")
         return list(variants.values())
 
@@ -279,6 +314,16 @@ class Shopify:
         if data["userErrors"]:
             raise RuntimeError(f"fileUpdate: {data['userErrors']}")
 
+    def detach_from_product(self, file_id: str, product_id: str) -> None:
+        """Take a picture off a product. The file itself stays in Content > Files."""
+        q = """
+        mutation($files: [FileUpdateInput!]!) {
+          fileUpdate(files: $files) { files { id } userErrors { field message code } }
+        }"""
+        data = self.gql(q, {"files": [{"id": file_id, "referencesToRemove": [product_id]}]})["fileUpdate"]
+        if data["userErrors"]:
+            raise RuntimeError(f"fileUpdate (remove): {data['userErrors']}")
+
     def set_variant_media(self, product_id: str, variant_id: str, media_id: str) -> None:
         q = """
         mutation($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
@@ -305,7 +350,7 @@ def scan(root: Path) -> list[ImageFile]:
             continue
         kind = "V" if m["kind"].upper() == "V" else "G"
         out.append(ImageFile(
-            path=p, sku=m["sku"], brand="", kind=kind,
+            path=p, sku=m["sku"], brand="", kind=kind, named_kind=kind,
             position=int(m["pos"]) if m["pos"] else 0, sha=sha256(p),
             folder=p.parent.name if p.parent != root else "",
         ))
@@ -318,7 +363,9 @@ class Catalog:
     def __init__(self, variants: list[dict], overrides: dict[str, str]):
         self.by_sku: dict[str, list[dict]] = {}
         self.vendors: dict[str, str] = {}
+        self.by_product: dict[str, list[dict]] = defaultdict(list)
         for v in variants:
+            self.by_product[v["product"]["id"]].append(v)
             if not v.get("sku"):
                 continue
             self.by_sku.setdefault(norm_sku(v["sku"]), []).append(v)
@@ -373,7 +420,103 @@ def match(cat: Catalog, img: ImageFile) -> None:
     img.product_handle = v["product"]["handle"]
     img.variant_id, img.variant_title = v["id"], v["title"]
     img.extra["variant_has_media"] = v.get("has_media", False)
+    img.extra["product_status"] = v["product"]["status"]
     img.status = "matched"
+
+
+def decide_kinds(cat: Catalog, images: list[ImageFile]) -> None:
+    """--kind auto: decide from the store whether each picture becomes a variant image (see top of file)."""
+    ok = [i for i in images if i.status == "matched"]
+    variants_with = defaultdict(set)            # (product, picture) -> variants it is named for
+    for i in ok:
+        variants_with[(i.product_id, i.sha)].add(i.variant_id)
+    per_variant = defaultdict(list)
+    for i in ok:
+        n = len(cat.by_product.get(i.product_id, [])) or 1
+        if n == 1:
+            i.kind_reason = "product has one variant: as named"
+        elif len(variants_with[(i.product_id, i.sha)]) > 1:
+            i.kind = "G"
+            i.kind_reason = (f"same picture on {len(variants_with[(i.product_id, i.sha)])} variants "
+                             "of this product: gallery only")
+        else:
+            per_variant[i.variant_id].append(i)
+    for lst in per_variant.values():
+        lst.sort(key=lambda i: (i.named_kind != "V", i.position, i.path.name))
+        lst[0].kind = "V"
+        lst[0].kind_reason = "picture only for this variant: variant image"
+        for other in lst[1:]:
+            other.kind = "G"
+            other.kind_reason = f"{lst[0].path.name} is this variant's image: gallery only"
+
+
+def num_id(gid: str | None) -> str:
+    return (gid or "").rsplit("/", 1)[-1]
+
+
+def write_links(images: list[ImageFile], store: str, out_dir: Path, applied: bool) -> int:
+    """One row per product that got (or, in a dry run, would get) pictures, with links to check it."""
+    base = (os.environ.get("SHOPIFY_STOREFRONT_URL") or f"https://{store}").rstrip("/")
+    done = {"uploaded", "reused"} if applied else {"would_upload", "would_reuse"}
+    prods: dict[str, dict] = {}
+    for i in images:
+        if i.status not in done:
+            continue
+        p = prods.setdefault(i.product_id, {"handle": i.product_handle, "title": i.product_title,
+                                            "vendor": i.vendor, "status": i.extra.get("product_status", ""),
+                                            "variant": None, "variants": [], "gallery": [], "removed": []})
+        if i.kind == "V":
+            p["variants"].append(f"{i.variant_title} <- {i.path.name}")
+            p["variant"] = p["variant"] or i.variant_id
+        else:
+            p["gallery"].append(i.path.name)
+        p["removed"] += [u or mid for mid, u in i.removed]
+    rows = []
+    for pid, p in prods.items():
+        shop = f"{base}/products/{p['handle']}" + (f"?variant={num_id(p['variant'])}" if p["variant"] else "")
+        rows.append({"product": p["title"], "vendor": p["vendor"], "status": p["status"], "shop_url": shop,
+                     "admin_url": f"https://{store}/admin/products/{num_id(pid)}",
+                     "variant_images": " | ".join(p["variants"]), "gallery_images": " | ".join(p["gallery"]),
+                     "removed_old_images": " | ".join(p["removed"])})
+    rows.sort(key=lambda r: (r["vendor"] or "", r["product"] or ""))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / "site_links.csv").open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["product"])
+        w.writeheader()
+        w.writerows(rows)
+    e = html.escape
+    trs = "".join(
+        f"<tr><td>{n}</td><td>{e(r['product'] or '')}<br><small>{e(r['vendor'] or '')}"
+        f"{' · ' + e(r['status']) if r['status'] != 'ACTIVE' else ''}</small></td>"
+        f"<td><a href='{e(r['shop_url'])}' target=_blank>shop</a> · "
+        f"<a href='{e(r['admin_url'])}' target=_blank>admin</a></td>"
+        f"<td>{e(r['variant_images']).replace(' | ', '<br>')}</td>"
+        f"<td>{e(r['gallery_images']).replace(' | ', '<br>')}</td>"
+        f"<td>{len(r['removed_old_images'].split(' | ')) if r['removed_old_images'] else ''}</td></tr>"
+        for n, r in enumerate(rows, 1))
+    title = "Pictures put on the site" if applied else "DRY RUN: pictures that would go on the site"
+    (out_dir / "site_links.html").write_text(
+        f"<!doctype html><meta charset=utf-8><title>{title}</title><style>body{{font:14px system-ui;margin:24px}}"
+        "table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:6px;vertical-align:top;"
+        "text-align:left}th{background:#f4f4f4;position:sticky;top:0}small{color:#777}"
+        "tr:target,tr:hover{background:#fffbe6}</style>"
+        f"<h2>{title}: {len(rows)} products</h2><table><tr><th>#</th><th>Product</th><th>Check</th>"
+        f"<th>Variant image</th><th>Added to gallery</th><th>Old pictures removed</th></tr>{trs}</table>",
+        encoding="utf-8")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        lines = [f"### {title}: {len(rows)} products", "",
+                 "Full list with admin links: artifact **sync-report** > `site_links.html`", "",
+                 "| # | Product | Variant image | Gallery | Removed |", "|---|---|---|---|---|"]
+        for n, r in enumerate(rows[:400], 1):
+            cell = lambda s: (s or "").replace("|", "/").replace(" / ", "<br>")
+            lines.append(f"| {n} | [{cell(r['product'])}]({r['shop_url']}) | {cell(r['variant_images'])} | "
+                         f"{cell(r['gallery_images'])} | {len(r['removed_old_images'].split(' | ')) if r['removed_old_images'] else ''} |")
+        if len(rows) > 400:
+            lines.append(f"\n... and {len(rows) - 400} more in site_links.html")
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    return len(rows)
 
 
 def alt_text(img: ImageFile) -> str:
@@ -390,7 +533,15 @@ def main() -> int:
     ap.add_argument("--overrides", default="sku_overrides.csv",
                     help="optional CSV with columns filename,sku for filenames that cannot be matched automatically")
     ap.add_argument("--apply", action="store_true", help="really write to Shopify (default: dry run)")
-    ap.add_argument("--limit", type=int, default=0, help="process at most N images")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="upload at most N new images this run (already uploaded ones do not count)")
+    ap.add_argument("--max-minutes", type=float, default=0,
+                    help="stop starting new uploads after this many minutes (0 = no limit)")
+    ap.add_argument("--kind", choices=["auto", "filename"], default="auto",
+                    help="auto: decide variant image / gallery from the store (default); filename: trust -V / -G")
+    ap.add_argument("--remove-replaced", action="store_true",
+                    help="take a variant's previous picture off the product when it gets a new one "
+                         "(detached only; the file stays in Content > Files)")
     ap.add_argument("--skip-variants-with-media", action="store_true",
                     help="do not overwrite a variant that already has an image")
     args = ap.parse_args()
@@ -416,21 +567,79 @@ def main() -> int:
     state_path = Path(args.state)
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
 
+    started = time.time()
     images = scan(Path(args.images))
-    if args.limit:
-        images = images[: args.limit]
-    print(f"{len(images)} images found | mode: {'APPLY' if args.apply else 'DRY RUN'}")
     todo = [i for i in images if f"{i.sha}:{norm(i.sku)}" not in state]
+    print(f"{len(images)} images found, {len(images) - len(todo)} already uploaded, {len(todo)} new"
+          f" | mode: {'APPLY' if args.apply else 'DRY RUN'}"
+          + (f" | limit {args.limit} new" if args.limit else "")
+          + (f" | max {args.max_minutes:g} min" if args.max_minutes else ""))
     cat = Catalog(shop.fetch_all_variants() if todo else [], load_overrides(Path(args.overrides)))
+    if todo:
+        for img in images:          # match everything, so pictures already uploaded count in the decision
+            match(cat, img)
+        if args.kind == "auto":
+            decide_kinds(cat, images)
+        changed = sum(1 for i in todo if i.status == "matched" and i.kind != i.named_kind)
+        if changed:
+            print(f"--kind auto: {changed} new images handled differently from their -V/-G name "
+                  "(see kind_reason in the report)")
+
+    # pictures each variant shows now; pictures this script put on the site (never removed)
+    var_media = {v["id"]: {m["id"] for m in v.get("media", [])} for vs in cat.by_product.values() for v in vs}
+    media_url = {m["id"]: m["url"] for vs in cat.by_product.values() for v in vs for m in v.get("media", [])}
+    ours = {v.get("file_id") for v in state.values()}
+
+    def replace_variant_media(img: ImageFile) -> None:
+        """Point the variant at its new picture; with --remove-replaced take the old one off the product."""
+        old = var_media.get(img.variant_id, set()) - {img.file_id}
+        if args.apply:
+            shop.set_variant_media(img.product_id, img.variant_id, img.file_id)
+        var_media[img.variant_id] = {img.file_id}
+        if not args.remove_replaced:
+            return
+        others = [v["id"] for v in cat.by_product.get(img.product_id, []) if v["id"] != img.variant_id]
+        for mid in sorted(old):
+            if mid in ours:
+                continue
+            if any(mid in var_media.get(o, ()) for o in others):
+                continue            # another variant still shows it
+            if args.apply:
+                try:
+                    shop.detach_from_product(mid, img.product_id)
+                except Exception as e:
+                    img.note = (img.note + "; " if img.note else "") + f"could not remove old picture {mid}: {e}"[:300]
+                    continue
+            img.removed.append((mid, media_url.get(mid, "")))
+
+    # (sha, product_id) -> Shopify file id, from earlier runs and from this run
+    shared: dict[tuple[str, str], str] = {}
+    for k, v in state.items():
+        if v.get("product_id") and v.get("file_id"):
+            shared.setdefault((k.split(":", 1)[0], v["product_id"]), v["file_id"])
+    # new pictures of a product in G order (-V first); a picture already on the product is reused
+    images.sort(key=lambda i: (f"{i.sha}:{norm(i.sku)}" in state, i.product_id or "", i.kind != "V",
+                               i.position, i.path.as_posix()))
+    new_done, stop_reason = 0, ""
 
     for img in images:
         key = f"{img.sha}:{norm(img.sku)}"
         if key in state:
             img.status, img.file_id, img.note = "already_uploaded", state[key]["file_id"], "in state file"
-            print(f"  = {img.path.name}: already uploaded")
+            continue
+        if stop_reason:
+            img.status, img.note = "not_started", stop_reason
+            continue
+        if args.limit and new_done >= args.limit:
+            stop_reason = f"limit of {args.limit} new images reached; run again for the rest"
+            img.status, img.note = "not_started", stop_reason
+            continue
+        if args.max_minutes and (time.time() - started) / 60 >= args.max_minutes:
+            stop_reason = f"time budget of {args.max_minutes:g} min reached; run again for the rest"
+            img.status, img.note = "not_started", stop_reason
+            print(f"  ... {stop_reason}")
             continue
         try:
-            match(cat, img)
             if img.status != "matched":
                 print(f"  ! {img.path.name}: {img.status} ({img.note})")
                 continue
@@ -441,25 +650,48 @@ def main() -> int:
             dup = img.extra.get("skipped_duplicates")
             if dup:
                 img.note = f"ignored duplicate SKU on: {dup}"
+            reuse = shared.get((img.sha, img.product_id))
+            new_done += 1
             if not args.apply:
-                img.status = "would_upload"
-                print(f"  ~ {img.path.name} -> SKU {img.real_sku} -> {img.product_handle} / {img.variant_title} [{img.kind}]"
+                img.status = "would_reuse" if reuse else "would_upload"
+                if not reuse:
+                    shared[(img.sha, img.product_id)] = f"(dry run {img.path.name})"
+                img.file_id = shared[(img.sha, img.product_id)]
+                if img.kind == "V":
+                    replace_variant_media(img)
+                img.file_id = None
+                kind = img.kind + (f" (named {img.named_kind})" if img.kind != img.named_kind else "")
+                print(f"  {'=' if reuse else '~'} {img.path.name} -> SKU {img.real_sku} -> {img.product_handle} / "
+                      f"{img.variant_title} [{kind}]" + ("   (same picture already on this product: no new upload)" if reuse else "")
+                      + (f"   (would remove {len(img.removed)} old picture(s))" if img.removed else "")
                       + (f"   (ignored: {dup})" if dup else ""))
                 continue
 
-            resource = shop.staged_upload(img.path)
-            img.file_id = shop.file_create(resource, alt_text(img), img.path.name)
-            shop.wait_ready(img.file_id)
-            shop.attach_to_product(img.file_id, img.product_id)
-            if img.kind == "V":
-                shop.set_variant_media(img.product_id, img.variant_id, img.file_id)
-            img.status = "uploaded"
+            if reuse:
+                # same picture already on this product: point the variant at it, upload nothing
+                img.file_id = reuse
+                if img.kind == "V":
+                    replace_variant_media(img)
+                img.status = "reused"
+            else:
+                resource = shop.staged_upload(img.path)
+                img.file_id = shop.file_create(resource, alt_text(img), img.path.name)
+                shop.wait_ready(img.file_id)
+                shop.attach_to_product(img.file_id, img.product_id)
+                ours.add(img.file_id)
+                shared[(img.sha, img.product_id)] = img.file_id
+                if img.kind == "V":
+                    replace_variant_media(img)
+                img.status = "uploaded"
             state[key] = {"file_id": img.file_id, "product_id": img.product_id,
                           "variant_id": img.variant_id if img.kind == "V" else None,
-                          "path": img.path.as_posix(), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                          "path": img.path.as_posix(), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                          **({"removed": [m for m, _ in img.removed]} if img.removed else {})}
             state_path.parent.mkdir(parents=True, exist_ok=True)
             state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False))   # save after each image
-            print(f"  + {img.path.name} -> SKU {img.real_sku} -> {img.product_handle} ({img.file_id})")
+            print(f"  {'=' if img.status == 'reused' else '+'} {img.path.name} -> SKU {img.real_sku} -> "
+                  f"{img.product_handle} [{img.kind}] ({img.file_id}{', reused' if img.status == 'reused' else ''})"
+                  + (f" removed {len(img.removed)} old picture(s)" if img.removed else ""))
         except Exception as e:  # keep going; report the failure
             img.status, img.note = "error", str(e)[:500]
             print(f"  x {img.path.name}: {e}")
@@ -468,16 +700,21 @@ def main() -> int:
     rp.parent.mkdir(parents=True, exist_ok=True)
     with rp.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["path", "brand_folder", "filename_sku", "shopify_sku", "vendor", "kind", "position", "sha256",
-                    "status", "note", "product_handle", "product_id", "variant_title", "variant_id", "file_id"])
+        w.writerow(["path", "brand_folder", "filename_sku", "shopify_sku", "vendor", "named_kind", "kind",
+                    "kind_reason", "position", "sha256", "status", "note", "product_handle", "product_id",
+                    "variant_title", "variant_id", "file_id", "removed_old_pictures"])
         for i in images:
-            w.writerow([i.path.as_posix(), i.brand, i.sku, i.real_sku, i.vendor, i.kind, i.position, i.sha,
-                        i.status, i.note, i.product_handle, i.product_id, i.variant_title, i.variant_id, i.file_id])
+            w.writerow([i.path.as_posix(), i.brand, i.sku, i.real_sku, i.vendor, i.named_kind, i.kind,
+                        i.kind_reason, i.position, i.sha, i.status, i.note, i.product_handle, i.product_id,
+                        i.variant_title, i.variant_id, i.file_id, " | ".join(u or m for m, u in i.removed)])
+    n_links = write_links(images, store, rp.parent, args.apply)
 
     counts: dict[str, int] = {}
     for i in images:
         counts[i.status] = counts.get(i.status, 0) + 1
-    print("summary:", counts, "| report:", rp)
+    print("summary:", counts, "| report:", rp, f"| links: {rp.parent / 'site_links.html'} ({n_links} products)")
+    if stop_reason:
+        print(f"NOTE: {stop_reason}")
     return 1 if counts.get("error") else 0
 
 
