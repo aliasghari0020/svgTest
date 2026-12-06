@@ -38,6 +38,8 @@ Replaced pictures (--remove-replaced):
     variant still uses it or this script uploaded it). It is only detached: the file stays in
     Shopify admin > Content > Files, so it can be put back. The report lists every removed picture.
 
+Run log: everything printed is also saved as reports/run_log.html (colour per line, filter, search).
+
 Links for checking (reports/site_links.csv and .html, and the GitHub run summary):
     one row per product that got pictures, with the shop link (opens the variant), the admin link,
     what was added and what was removed. Shop base URL: SHOPIFY_STOREFRONT_URL, default the
@@ -559,7 +561,92 @@ def alt_text(img: ImageFile) -> str:
     return img.product_title or img.sku
 
 
+class _Tee:
+    """Copy everything printed into a list, for the HTML log."""
+    def __init__(self, stream):
+        self.stream, self.buf = stream, []
+
+    def write(self, s):
+        self.stream.write(s)
+        self.buf.append(s)
+        return len(s)
+
+    def flush(self):
+        self.stream.flush()
+
+
+LOG_KINDS = [  # (first character, class, label)
+    ("+", "up", "uploaded"), ("=", "same", "reused / found"), (">", "move", "moved"),
+    ("~", "would", "would upload (dry run)"), ("-", "skip", "skipped"), ("!", "warn", "not matched"),
+    ("x", "err", "error"),
+]
+
+
+def write_log_html(text: str, path: Path, started: float, code: int | None) -> None:
+    e = html.escape
+    rows, counts, in_tb = [], defaultdict(int), False
+    for line in text.splitlines():
+        t = line.strip()
+        in_tb = in_tb or t.startswith("Traceback")
+        cls = next((c for ch, c, _ in LOG_KINDS if t.startswith(ch + " ")), "info")
+        if in_tb:
+            cls = "err"
+        elif t.startswith("NOTE"):
+            cls = "warn"
+        counts[cls] += 1
+        rows.append(f"<div class='l {cls}'>{e(line) or '&nbsp;'}</div>")
+    status = "finished" if code == 0 else ("finished with errors" if code else "stopped by an exception")
+    buttons = "".join(f"<button data-c='{c}'>{e(label)} <b>{counts[c]}</b></button>"
+                      for _, c, label in LOG_KINDS if counts[c])
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(started))
+    mins = (time.time() - started) / 60
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"""<!doctype html><meta charset=utf-8><title>Image sync log {when}</title>
+<style>body{{font:13px ui-monospace,Menlo,monospace;margin:20px;background:#fafafa}}
+h2{{font-family:system-ui}} .bar{{position:sticky;top:0;background:#fafafa;padding:8px 0;display:flex;gap:6px;flex-wrap:wrap}}
+button{{border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 8px;cursor:pointer}}
+button.on{{background:#222;color:#fff}} input{{padding:5px 8px;border:1px solid #ccc;border-radius:6px;min-width:260px}}
+.l{{white-space:pre-wrap;padding:1px 6px;border-left:3px solid transparent}}
+.up{{border-color:#2a9d4b;color:#1d6b34}} .same{{border-color:#888;color:#555}} .move{{border-color:#3a6ee8;color:#2a52b0}}
+.would{{border-color:#c98a00;color:#7a5600}} .skip{{color:#888}} .warn{{border-color:#d9822b;background:#fff4e5}}
+.err{{border-color:#d33;background:#ffecec;color:#a00}} .hide{{display:none}}</style>
+<h2>Image sync log · {when} · {mins:.1f} min · {status}</h2>
+<div class=bar><button data-c='' class=on>all</button>{buttons}<input id=q placeholder='search file / SKU / product'></div>
+<div id=log>{''.join(rows)}</div>
+<script>
+let cls='';const q=document.getElementById('q'),L=[...document.querySelectorAll('.l')];
+function f(){{const s=q.value.toLowerCase();L.forEach(d=>d.classList.toggle('hide',
+ (cls&&!d.classList.contains(cls))||(s&&!d.textContent.toLowerCase().includes(s))))}}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>{{cls=b.dataset.c;
+ document.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));f()}});q.oninput=f;
+</script>""", encoding="utf-8")
+
+
 def main() -> int:
+    """Run the sync and always save the printed output as reports/run_log.html."""
+    import traceback
+    started, code = time.time(), None
+    tee = _Tee(sys.stdout)
+    sys.stdout = tee
+    try:
+        code = _main()
+        return code
+    except SystemExit as ex:
+        code = ex.code if isinstance(ex.code, int) else 1
+        raise
+    except BaseException:
+        tee.buf.append(traceback.format_exc())     # Python prints it to the console itself
+        raise
+    finally:
+        sys.stdout = tee.stream
+        try:
+            write_log_html("".join(tee.buf), Path("reports/run_log.html"), started, code)
+            print("log: reports/run_log.html")
+        except Exception as ex:  # the log must never break the sync
+            print(f"could not write run_log.html: {ex}")
+
+
+def _main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--images", default="images", help="root folder of images")
     ap.add_argument("--state", default="state/uploaded.json", help="idempotency state file (commit it)")
