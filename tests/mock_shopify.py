@@ -106,6 +106,11 @@ class H(BaseHTTPRequestHandler):
             files[v["id"]] += 1
             st = "READY" if files[v["id"]] >= 2 else "PROCESSING"
             return self._send({"data": {"node": {"fileStatus": st, "fileErrors": []}}})
+        if "media(first: 250)" in q:
+            nodes = [{"id": "gid://shopify/MediaImage/77",
+                      "image": {"url": "https://cdn.example/files/NYLM-WW-12-G-01_a1b2.jpg?v=1"}}] if v["id"].endswith("/20") else []
+            CALLS.append("media-list:" + v["id"])
+            return self._send({"data": {"product": {"media": {"nodes": nodes}}}, "extensions": ext})
         if "mediaCount" in q:
             return self._send({"data": {"product": {"mediaCount": {"count": 4}}}, "extensions": ext})
         if "productReorderMedia" in q:

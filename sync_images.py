@@ -43,6 +43,11 @@ Links for checking (reports/site_links.csv and .html, and the GitHub run summary
     what was added and what was removed. Shop base URL: SHOPIFY_STOREFRONT_URL, default the
     myshopify domain (it redirects to the real domain).
 
+Lost state file:
+    Before uploading, the script looks at the product's pictures. A picture whose file name is the
+    image's name (Shopify may add _<id> to it) was put there by an earlier run whose state was not
+    saved: it is recorded, not uploaded again ("found_on_product").
+
 Same picture for several SKUs:
     Colour/size variants often share one photo. A file with the same content for the same product is
     uploaded once; the other variants reuse that Shopify file (no duplicate images on the product).
@@ -316,6 +321,18 @@ class Shopify:
         if data["userErrors"]:
             raise RuntimeError(f"fileUpdate: {data['userErrors']}")
 
+    def product_media_names(self, product_id: str) -> dict[str, str]:
+        """file name (as in the CDN URL, lower case) -> media id, for every picture on the product."""
+        q = """query($id: ID!) { product(id: $id) { media(first: 250) { nodes {
+                 id ... on MediaImage { image { url } } } } } }"""
+        nodes = (((self.gql(q, {"id": product_id}).get("product") or {}).get("media") or {}).get("nodes")) or []
+        out = {}
+        for n in nodes:
+            url = ((n.get("image") or {}).get("url") or "").split("?", 1)[0]
+            if url:
+                out[url.rsplit("/", 1)[-1].lower()] = n["id"]
+        return out
+
     def move_media(self, product_id: str, media_id: str, position: int) -> int:
         """Move a picture to gallery position `position` (1 = first). Returns the position used."""
         q = """query($id: ID!) { product(id: $id) { mediaCount { count } } }"""
@@ -474,7 +491,7 @@ def num_id(gid: str | None) -> str:
 def write_links(images: list[ImageFile], store: str, out_dir: Path, applied: bool) -> int:
     """One row per product that got (or, in a dry run, would get) pictures, with links to check it."""
     base = (os.environ.get("SHOPIFY_STOREFRONT_URL") or f"https://{store}").rstrip("/")
-    done = {"uploaded", "reused"} if applied else {"would_upload", "would_reuse"}
+    done = {"uploaded", "reused", "found_on_product"} if applied else {"would_upload", "would_reuse"}
     prods: dict[str, dict] = {}
     for i in images:
         if i.status not in done:
@@ -606,6 +623,7 @@ def main() -> int:
     var_media = {v["id"]: {m["id"] for m in v.get("media", [])} for vs in cat.by_product.values() for v in vs}
     media_url = {m["id"]: m["url"] for vs in cat.by_product.values() for v in vs for m in v.get("media", [])}
     ours = {v.get("file_id") for v in state.values()}
+    media_names: dict[str, dict[str, str]] = {}     # product id -> pictures on it, looked up when needed
 
     def replace_variant_media(img: ImageFile) -> None:
         """Point the variant at its new picture; with --remove-replaced take the old one off the product."""
@@ -694,7 +712,30 @@ def main() -> int:
                       + (f"   (ignored: {dup})" if dup else ""))
                 continue
 
-            if reuse:
+            if not reuse:
+                # already on the product from a run whose state file was not saved? then do not upload twice
+                names = media_names.get(img.product_id)
+                if names is None:
+                    names = media_names[img.product_id] = shop.product_media_names(img.product_id)
+                stem = img.path.stem.lower()
+                hit = next((mid for n, mid in names.items()
+                            if n.startswith(stem) and n[len(stem):len(stem) + 1] in (".", "_")), None)
+                if hit:
+                    img.file_id = hit
+                    ours.add(hit)
+                    shared[(img.sha, img.product_id)] = hit
+                    if img.position:
+                        try:
+                            img.extra["position"] = shop.move_media(img.product_id, hit, img.position)
+                        except Exception as e:
+                            img.note = f"could not move to position {img.position}: {e}"[:300]
+                    if img.kind == "V":
+                        replace_variant_media(img)
+                    img.status = "found_on_product"
+                    img.note = (img.note + "; " if img.note else "") + "already on the product (earlier run), not uploaded again"
+            if img.status == "found_on_product":
+                pass
+            elif reuse:
                 # same picture already on this product: point the variant at it, upload nothing
                 img.file_id = reuse
                 if img.kind == "V":
@@ -722,8 +763,9 @@ def main() -> int:
                           **({"removed": [m for m, _ in img.removed]} if img.removed else {})}
             state_path.parent.mkdir(parents=True, exist_ok=True)
             state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False))   # save after each image
-            print(f"  {'=' if img.status == 'reused' else '+'} {img.path.name} -> SKU {img.real_sku} -> "
-                  f"{img.product_handle} [{img.kind}] ({img.file_id}{', reused' if img.status == 'reused' else ''})"
+            print(f"  {'+' if img.status == 'uploaded' else '='} {img.path.name} -> SKU {img.real_sku} -> "
+                  f"{img.product_handle} [{img.kind}] ({img.file_id}"
+                  f"{'' if img.status == 'uploaded' else ', ' + img.status.replace('_', ' ')})"
                   + (f" removed {len(img.removed)} old picture(s)" if img.removed else ""))
         except Exception as e:  # keep going; report the failure
             img.status, img.note = "error", str(e)[:500]
