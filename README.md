@@ -10,6 +10,27 @@ images/<Category>/<Subcategory>/<Brand_Folder>/<SKU>-G-01.jpg   -> product galle
 The brand folder (`ELCO_Lighting` -> `ELCO Lighting`) must match the product **Vendor** in Shopify,
 and `<SKU>` must match the variant **SKU** (case and spaces are ignored).
 
+## Variant image or gallery: decided automatically
+`-V` / `-G` in the name is only a hint. Every picture goes into the product gallery, and the script decides
+from the store whether it also becomes the picture of that variant (shown when the customer picks the colour):
+
+| Product | Picture | Result |
+|---|---|---|
+| one variant | any | as the filename says (no visible difference) |
+| several variants | used only for this variant | variant image, even if named `-G-01` |
+| several variants | same file on several variants (drawing, scene) | gallery only |
+| several variants | several pictures for one variant | the `-V` one (else lowest `-G` number) is the variant image, the rest gallery |
+
+Run the workflow with `kind = filename` to go back to "-V = variant image, -G = gallery only".
+
+When a variant gets a new picture, its old picture is taken off the product (`remove_replaced`, on by default),
+unless another variant still uses it. It is only detached: it stays in Shopify admin > Content > Files.
+
+## Checking the result
+Every run writes `reports/site_links.html` and `.csv` (artifact **sync-report**): one row per product with a
+shop link (opens the right variant), an admin link, the pictures added and the old pictures removed.
+The same list is shown on the run's summary page in GitHub Actions.
+
 ## SKUs with "/" and other special characters
 A filename cannot contain "/", so write it as "-" (NTH-104W/A -> NTH-104W-A-V.jpg); spaces and quotes are removed.
 The script downloads all store variants once and converts their SKUs the same way, so the image still finds NTH-104W/A.

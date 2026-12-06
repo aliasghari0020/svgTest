@@ -17,6 +17,8 @@ SLASH_SKUS = {
     "NLCBC2-45127DW/10": ("gid://shopify/Product/10", "nora-lighting-nlcbc2-45127dw-10", "Nora Lighting", "Default Title"),
     "NLCBC2-45127DW/A": ("gid://shopify/Product/11", "nora-lighting-nlcbc2-45127dw-a", "Nora Lighting", "Default Title"),
 }
+# a product with 3 colours; Black and Silver show the same old picture (101), White its own (103)
+COLOURS = {"NYLM-BB/12": ("Black", ["101"]), "NYLM-SS/12": ("Silver", ["101"]), "NYLM-WW/12": ("White", ["103"])}
 # two different SKUs that become identical after normalisation -> ambiguous
 CLASH = {"XY-1/2": "Brand A", "XY-1-2": "Brand B"}
 
@@ -27,6 +29,10 @@ def all_variants():
         out.append({"id": f"gid://shopify/ProductVariant/{sku}", "sku": sku, "title": title,
                     "product": {"id": pid, "title": f"{vendor} {sku}", "handle": handle,
                                 "vendor": vendor, "status": "ACTIVE"}})
+    for sku, (title, _) in COLOURS.items():
+        out.append({"id": f"gid://shopify/ProductVariant/{sku}", "sku": sku, "title": title,
+                    "product": {"id": "gid://shopify/Product/20", "title": "Nora NYLM cylinder",
+                                "handle": "nora-nylm-cylinder", "vendor": "Nora Lighting", "status": "ACTIVE"}})
     for sku, status in DUPLICATES.items():
         out.append({"id": f"gid://shopify/ProductVariant/{sku}-old", "sku": sku, "title": "Default Title",
                     "product": {"id": f"gid://shopify/Product/old-{sku}", "title": f"ELCO {sku} (old)",
@@ -101,10 +107,14 @@ class H(BaseHTTPRequestHandler):
             st = "READY" if files[v["id"]] >= 2 else "PROCESSING"
             return self._send({"data": {"node": {"fileStatus": st, "fileErrors": []}}})
         if "fileUpdate" in q:
-            CALLS.append("attach:" + v["files"][0]["referencesToAdd"][0])
+            f0 = v["files"][0]
+            if f0.get("referencesToRemove"):
+                CALLS.append(f"detach:{f0['id']}:{f0['referencesToRemove'][0]}")
+            else:
+                CALLS.append("attach:" + f0["referencesToAdd"][0])
             return self._send({"data": {"fileUpdate": {"files": [{"id": v["files"][0]["id"]}], "userErrors": []}}})
         if "productVariantsBulkUpdate" in q:
-            CALLS.append("variant:" + v["variants"][0]["id"])
+            CALLS.append("variant:" + v["variants"][0]["id"] + "=" + v["variants"][0]["mediaId"])
             return self._send({"data": {"productVariantsBulkUpdate": {"productVariants": [], "userErrors": []}}})
         self._send({"errors": [{"message": "unknown query"}]})
 
@@ -112,6 +122,11 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/bulk.jsonl":
             lines = [json.dumps(v) for v in all_variants()]
             lines.append(json.dumps({"id": "gid://shopify/MediaImage/9", "__parentId": "gid://shopify/ProductVariant/ELWB"}))
+            for sku, (_, mids) in COLOURS.items():
+                for m in mids:
+                    lines.append(json.dumps({"id": f"gid://shopify/MediaImage/{m}",
+                                             "preview": {"image": {"url": f"https://cdn.example/old-{m}.jpg"}},
+                                             "__parentId": f"gid://shopify/ProductVariant/{sku}"}))
             b = ("\n".join(lines) + "\n").encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/jsonl")

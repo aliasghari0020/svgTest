@@ -8,8 +8,17 @@ on:
         type: boolean
         default: false
       limit:
-        description: "Max images to process (0 = all)"
+        description: "Max NEW images to upload in this run (0 = all). Already uploaded ones do not count."
         default: "0"
+      remove_replaced:
+        description: "When a colour/variant gets a new picture, take its old picture off the product (kept in Content > Files)"
+        type: boolean
+        default: true
+      kind:
+        description: "auto = decide variant image / gallery from the store; filename = trust -V / -G in the name"
+        type: choice
+        options: [auto, filename]
+        default: auto
 
 permissions:
   contents: write   # to commit state/uploaded.json back
@@ -37,9 +46,13 @@ jobs:
           SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
           SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
           SHOPIFY_ADMIN_TOKEN: ${{ secrets.SHOPIFY_ADMIN_TOKEN }}   # optional, old-style token
+          # shop links in the report; set a repository variable to change it
+          SHOPIFY_STOREFRONT_URL: ${{ vars.SHOPIFY_STOREFRONT_URL || 'https://lumeraelectric.com' }}
         run: |
-          ARGS="--limit ${{ inputs.limit }}"
+          # stop starting uploads after 300 min so the state file is always committed (job limit is 350)
+          ARGS="--limit ${{ inputs.limit }} --max-minutes 300 --kind ${{ inputs.kind }}"
           if [ "${{ inputs.apply }}" = "true" ]; then ARGS="$ARGS --apply"; fi
+          if [ "${{ inputs.remove_replaced }}" = "true" ]; then ARGS="$ARGS --remove-replaced"; fi
           python sync_images.py $ARGS
 
       - name: Upload report
