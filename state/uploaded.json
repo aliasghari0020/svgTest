@@ -68784,7 +68784,8 @@
     "variant_id": null,
     "path": "images/Abra_Lighting/10001PN-TS-G-04.jpg",
     "at": "2026-12-10T13:07:08Z",
-    "position": 4
+    "position": 4,
+    "taken_down": "2026-12-11T19:13:08Z"
   },
   "a070376e8f9096d0173269f00f9a89d09a447330ae5ff8550931fb9aeeb90f15:10001PN-MB": {
     "file_id": "gid://shopify/MediaImage/47088110043181",
@@ -68854,14 +68855,16 @@
     "variant_id": null,
     "path": "images/Abra_Lighting/10005PN-BZ-G-04.jpg",
     "at": "2026-12-10T13:07:37Z",
-    "position": 4
+    "position": 4,
+    "taken_down": "2026-12-11T19:13:09Z"
   },
   "6ab377a759b6fd20cfe13926fe6920dd6bacb3931e4175cdcfcf5f4b7955249b:10005PN-TS": {
     "file_id": "gid://shopify/MediaImage/47088115056685",
     "product_id": "gid://shopify/Product/15182110883885",
     "variant_id": null,
     "path": "images/Abra_Lighting/10005PN-TS-G-04.jpg",
-    "at": "2026-12-10T13:07:37Z"
+    "at": "2026-12-10T13:07:37Z",
+    "taken_down": "2026-12-11T19:13:09Z"
   },
   "dbd3001d0c507edaac18bea9b08db8906915121dec51aad19b727c7ea6959331:10005PN-BZ": {
     "file_id": "gid://shopify/MediaImage/47088116400173",
