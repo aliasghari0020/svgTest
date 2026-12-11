@@ -33,6 +33,10 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the branch as it is NOW, not as it was when Run was pressed: a run that waited in the
+          # queue behind another one must see the state file that run committed
+          ref: ${{ github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -70,11 +74,24 @@ jobs:
           if [ -f state/uploaded.json ] && [ -n "$(git status --porcelain state/)" ]; then
             git config user.name  "image-sync-bot"
             git config user.email "image-sync-bot@users.noreply.github.com"
-            git add state/uploaded.json
-            git commit -m "Update Shopify image sync state"
-            # someone may have pushed while the sync was running: put the state commit on top and retry
+            cp state/uploaded.json "$RUNNER_TEMP/ours.json"
+            # main may have moved while we ran (a push, another run's state): merge the two state
+            # files entry by entry on top of the newest main, then push; retry if main moves again
             for i in 1 2 3 4 5; do
-              git pull --rebase -q origin main && git push && exit 0
+              git fetch -q origin main && git reset -q --hard origin/main
+              python3 - "$RUNNER_TEMP/ours.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = Path("state/uploaded.json")
+          theirs = json.loads(p.read_text()) if p.exists() else {}
+          theirs.update(json.loads(Path(sys.argv[1]).read_text()))
+          p.parent.mkdir(exist_ok=True)
+          p.write_text(json.dumps(theirs, indent=2, ensure_ascii=False))
+          PY
+              [ -z "$(git status --porcelain state/)" ] && exit 0
+              git add state/uploaded.json
+              git commit -q -m "Update Shopify image sync state"
+              git push -q origin HEAD:main && exit 0
               sleep 10
             done
             echo "::error::could not push state/uploaded.json; it is in the sync-report artifact"

@@ -45,6 +45,13 @@ Links for checking (reports/site_links.csv and .html, and the GitHub run summary
     what was added and what was removed. Shop base URL: SHOPIFY_STOREFRONT_URL, default the
     myshopify domain (it redirects to the real domain).
 
+Taking pictures off the site (state/remove_list.txt):
+    One image path per line (images/<Brand>/<file>), e.g. the list downloaded from the scene review
+    page. On every run with --apply, each listed picture this script put on the site is taken off its
+    product (detached: it stays in Content > Files). If it had replaced a variant's old picture, the old
+    picture is put back on the product and the variant. Listed images that are not uploaded yet are
+    never uploaded. Done items are marked "taken_down" in the state file, so the list can stay.
+
 Lost state file:
     Before uploading, the script looks at the product's pictures. A picture whose file name is the
     image's name (Shopify may add _<id> to it) was put there by an earlier run whose state was not
@@ -650,6 +657,8 @@ def _main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--images", default="images", help="root folder of images")
     ap.add_argument("--state", default="state/uploaded.json", help="idempotency state file (commit it)")
+    ap.add_argument("--remove-list", default="state/remove_list.txt",
+                    help="images to take off the site / never upload (one path per line)")
     ap.add_argument("--report", default="reports/sync_report.csv")
     ap.add_argument("--overrides", default="sku_overrides.csv",
                     help="optional CSV with columns filename,sku for filenames that cannot be matched automatically")
@@ -690,7 +699,10 @@ def _main() -> int:
 
     started = time.time()
     images = scan(Path(args.images))
-    todo = [i for i in images if f"{i.sha}:{norm(i.sku)}" not in state]
+    rl = Path(args.remove_list)
+    blocked = {ln.strip().lstrip("./") for ln in rl.read_text(encoding="utf-8-sig").splitlines()
+               if ln.strip() and not ln.startswith("#")} if rl.exists() else set()
+    todo = [i for i in images if f"{i.sha}:{norm(i.sku)}" not in state and i.path.as_posix() not in blocked]
     print(f"{len(images)} images found, {len(images) - len(todo)} already uploaded, {len(todo)} new"
           f" | mode: {'APPLY' if args.apply else 'DRY RUN'}"
           + (f" | limit {args.limit} new" if args.limit else "")
@@ -744,8 +756,42 @@ def _main() -> int:
                                i.position or 999, i.path.as_posix()))
     new_done, stop_reason = 0, ""
 
+    # 1) pictures the team wants off the site
+    if blocked:
+        by_path = {}
+        for k, e in state.items():
+            by_path.setdefault(e.get("path"), []).append(k)
+        todo_off = [p for p in sorted(blocked) if any(not state[k].get("taken_down") for k in by_path.get(p, []))]
+        print(f"remove list: {len(blocked)} images, {len(todo_off)} still on the site")
+        for p in todo_off:
+            e = next(state[k] for k in by_path[p] if not state[k].get("taken_down"))
+            name = p.rsplit("/", 1)[-1]
+            if not args.apply:
+                print(f"  - {name}: would be taken off the site"
+                      + ("; the variant gets its old picture back" if e.get("variant_id") and e.get("removed") else ""))
+                continue
+            try:
+                shop.detach_from_product(e["file_id"], e["product_id"])
+                back = ""
+                if e.get("variant_id") and e.get("removed"):
+                    old = e["removed"][0]
+                    shop.attach_to_product(old, e["product_id"])
+                    shop.set_variant_media(e["product_id"], e["variant_id"], old)
+                    back = "; old picture put back on the variant"
+                now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                for k, other in state.items():          # same picture on the same product under other SKUs
+                    if other.get("file_id") == e["file_id"] and other.get("product_id") == e["product_id"]:
+                        other["taken_down"] = now
+                print(f"  - {name}: taken off the site{back}")
+            except Exception as ex:
+                print(f"  x {name}: could not take it off: {ex}"[:400])
+            state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+
     for img in images:
         key = f"{img.sha}:{norm(img.sku)}"
+        if img.path.as_posix() in blocked:
+            img.status, img.note = "on_remove_list", "in state/remove_list.txt: not on the site"
+            continue
         if key in state:
             img.status, img.file_id, img.note = "already_uploaded", state[key]["file_id"], "in state file"
             st = state[key]
