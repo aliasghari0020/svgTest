@@ -764,8 +764,11 @@ def _main() -> int:
         todo_off = [p for p in sorted(blocked) if any(not state[k].get("taken_down") for k in by_path.get(p, []))]
         print(f"remove list: {len(blocked)} images, {len(todo_off)} still on the site")
         for p in todo_off:
-            e = next(state[k] for k in by_path[p] if not state[k].get("taken_down"))
+            e = next((state[k] for k in by_path[p] if not state[k].get("taken_down")), None)
             name = p.rsplit("/", 1)[-1]
+            if e is None:       # same picture as one taken off just before (shared by two SKUs)
+                print(f"  - {name}: taken off the site (same picture as the one above)")
+                continue
             if not args.apply:
                 print(f"  - {name}: would be taken off the site"
                       + ("; the variant gets its old picture back" if e.get("variant_id") and e.get("removed") else ""))
